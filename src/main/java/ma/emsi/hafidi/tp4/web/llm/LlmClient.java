@@ -8,6 +8,7 @@ import dev.langchain4j.model.google.genai.GoogleGenAiChatModel;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.query.router.LanguageModelQueryRouter;
+import dev.langchain4j.rag.query.transformer.CompressingQueryTransformer;
 import dev.langchain4j.service.AiServices;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
@@ -81,7 +82,9 @@ public class LlmClient implements Serializable {
         sources.put(catalogue.machineLearning(),
                 "Cours Machine learning : apprentissage supervisé, non supervisé, modèles et données.");
         var routeur = new LanguageModelQueryRouter(model, sources);
-        var augmentation = DefaultRetrievalAugmentor.builder().queryRouter(routeur).build();
+        var augmentation = DefaultRetrievalAugmentor.builder()
+                .queryTransformer(new CompressingQueryTransformer(model))
+                .queryRouter(routeur).build();
         assistant = AiServices.builder(Assistant.class).chatModel(model).chatMemory(memoire)
                 .retrievalAugmentor(augmentation).build();
     }
