@@ -6,7 +6,8 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.google.genai.GoogleGenAiChatModel;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
-import dev.langchain4j.rag.query.router.DefaultQueryRouter;
+import dev.langchain4j.rag.content.retriever.ContentRetriever;
+import dev.langchain4j.rag.query.router.LanguageModelQueryRouter;
 import dev.langchain4j.service.AiServices;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
@@ -14,6 +15,7 @@ import jakarta.inject.Inject;
 import java.io.Serializable;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -74,8 +76,12 @@ public class LlmClient implements Serializable {
             memoire.add(AiMessage.from(echange.reponse()));
         }
 
-        var augmentation = DefaultRetrievalAugmentor.builder()
-                .queryRouter(new DefaultQueryRouter(catalogue.rag(), catalogue.machineLearning())).build();
+        var sources = new LinkedHashMap<ContentRetriever, String>();
+        sources.put(catalogue.rag(), "Cours sur le RAG, le fine-tuning et la recherche dans les documents.");
+        sources.put(catalogue.machineLearning(),
+                "Cours Machine learning : apprentissage supervisé, non supervisé, modèles et données.");
+        var routeur = new LanguageModelQueryRouter(model, sources);
+        var augmentation = DefaultRetrievalAugmentor.builder().queryRouter(routeur).build();
         assistant = AiServices.builder(Assistant.class).chatModel(model).chatMemory(memoire)
                 .retrievalAugmentor(augmentation).build();
     }
