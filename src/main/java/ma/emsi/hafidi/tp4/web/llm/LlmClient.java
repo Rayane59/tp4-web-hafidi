@@ -1,35 +1,38 @@
 package ma.emsi.hafidi.tp4.web.llm;
 
-import dev.langchain4j.data.message.ChatMessageDeserializer;
-import dev.langchain4j.data.message.ChatMessageSerializer;
+import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.SystemMessage;
-import dev.langchain4j.memory.ChatMemory;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.google.genai.GoogleGenAiChatModel;
+import dev.langchain4j.rag.DefaultRetrievalAugmentor;
+import dev.langchain4j.rag.query.router.DefaultQueryRouter;
 import dev.langchain4j.service.AiServices;
 import jakarta.enterprise.context.Dependent;
+import jakarta.inject.Inject;
 
 import java.io.Serializable;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Dependent
 public class LlmClient implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final int TAILLE_MEMOIRE = 20;
+    private static final int MAX_ECHANGES = 9;
+
+    @Inject
+    private CatalogueRag catalogue;
 
     private String systemRole;
-    // L'historique reste disponible si Payara sérialise la vue JSF.
-    private String historique;
+    private final ArrayDeque<Echange> historique = new ArrayDeque<>();
     private transient Assistant assistant;
-    private transient ChatMemory chatMemory;
 
     public void setSystemRole(String systemRole) {
         this.systemRole = systemRole;
-        this.historique = null;
-        if (this.chatMemory != null) {
-            this.chatMemory.clear();
-            this.chatMemory.add(SystemMessage.from(systemRole));
-        }
+        historique.clear();
+        assistant = null;
     }
 
     public String envoyer(String question) {
@@ -37,13 +40,18 @@ public class LlmClient implements Serializable {
             initialiser();
         }
         try {
-            String reponse = assistant.chat(question);
-            historique = ChatMessageSerializer.messagesToJson(chatMemory.messages());
-            return reponse;
+            var resultat = assistant.chat(question);
+            String reponse = resultat.content();
+            historique.addLast(new Echange(question, reponse));
+            if (historique.size() > MAX_ECHANGES) {
+                historique.removeFirst();
+            }
+            String sources = resultat.sources().stream()
+                    .map(source -> source.textSegment().metadata().getString("document"))
+                    .filter(Objects::nonNull).distinct().sorted().collect(Collectors.joining(", "));
+            return sources.isEmpty() ? reponse : reponse + "\n\nSources du RAG : " + sources;
         } catch (RuntimeException e) {
-            // Au prochain essai, on repart du dernier échange réussi.
-            this.assistant = null;
-            this.chatMemory = null;
+            assistant = null;
             throw e;
         }
     }
@@ -54,25 +62,24 @@ public class LlmClient implements Serializable {
             throw new IllegalStateException("GEMINI_KEY est absente. Configurez-la et redémarrez Payara.");
         }
 
-        var model = GoogleGenAiChatModel.builder()
-                .apiKey(cle)
-                .modelName("gemini-3.5-flash-lite")
-                .temperature(0.2)
-                .timeout(Duration.ofSeconds(45))
-                .maxRetries(2)
-                .build();
+        var model = GoogleGenAiChatModel.builder().apiKey(cle).modelName("gemini-3.5-flash-lite")
+                .temperature(0.1).timeout(Duration.ofSeconds(45)).maxRetries(2).build();
 
-        var memoire = MessageWindowChatMemory.withMaxMessages(TAILLE_MEMOIRE);
-        if (historique != null) {
-            ChatMessageDeserializer.messagesFromJson(historique).forEach(memoire::add);
-        } else if (systemRole != null && !systemRole.isBlank()) {
+        var memoire = MessageWindowChatMemory.withMaxMessages(2 * MAX_ECHANGES + 2);
+        if (systemRole != null && !systemRole.isBlank()) {
             memoire.add(SystemMessage.from(systemRole));
         }
+        for (var echange : historique) {
+            memoire.add(UserMessage.from(echange.question()));
+            memoire.add(AiMessage.from(echange.reponse()));
+        }
 
-        this.chatMemory = memoire;
-        this.assistant = AiServices.builder(Assistant.class)
-                .chatModel(model)
-                .chatMemory(memoire)
-                .build();
+        var augmentation = DefaultRetrievalAugmentor.builder()
+                .queryRouter(new DefaultQueryRouter(catalogue.rag(), catalogue.machineLearning())).build();
+        assistant = AiServices.builder(Assistant.class).chatModel(model).chatMemory(memoire)
+                .retrievalAugmentor(augmentation).build();
+    }
+
+    private record Echange(String question, String reponse) implements Serializable {
     }
 }
